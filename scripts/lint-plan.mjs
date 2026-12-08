@@ -10,15 +10,22 @@
 // Usage:
 //   node scripts/lint-plan.mjs <page-url> [more page-urls...]
 //   node scripts/lint-plan.mjs --all
+//   node scripts/lint-plan.mjs --base <docs checkout> <page-url>...
+//
+// `--base` is a second checkout of the docs repo, the pages as they stood before a change (in CI,
+// the PR's base commit). With it the lint also reports a statement the page printed then and does
+// not print now while the plan still runs it. Without a before, that deletion is invisible: the
+// statement looks exactly like a fixture the plan invented. A page absent from the base is new, and
+// skips the check.
 //
 // Exit code is 1 if anything was reported, so this can gate a commit or a CI job later. Reports are
 // written for the person writing the plan: what is wrong, on which step, and what to do about it.
 
-import { readdirSync, statSync, readFileSync } from "node:fs";
+import { readdirSync, statSync, readFileSync, existsSync } from "node:fs";
 import { join, relative } from "node:path";
 import { resolvePage, DOCS_REPO } from "../lib/resolve-page.mjs";
 import { parsePlan } from "../lib/plan.mjs";
-import { controlsNotNamedOnPage, statementsDriftedFromPage, proceduresNotCovered, statementsNotRun, statementsOutOfPageOrder, guideCommandDrift, untaggedFences, isDevFixtureRepo } from "../lib/fidelity.mjs";
+import { controlsNotNamedOnPage, statementsDriftedFromPage, statementsNoLongerOnPage, proceduresNotCovered, statementsNotRun, statementsOutOfPageOrder, guideCommandDrift, untaggedFences, isDevFixtureRepo } from "../lib/fidelity.mjs";
 import { describeGuideDrift, describeUntagged } from "../lib/guide-report.mjs";
 
 const CONTENT = join(DOCS_REPO, "src", "content", "docs");
@@ -43,10 +50,15 @@ function allPlannedPages() {
   return out;
 }
 
-function lintOne(url) {
+function lintOne(url, base) {
   const { mdx, frontmatter, file } = resolvePage(url);
   const plan = parsePlan(mdx, { products: frontmatter?.products });
   if (!plan.present) return { url, missing: true, findings: [] };
+  // The page before the change, when there is one to compare with. Absent there means a new page.
+  let baseMdx = null;
+  if (base) {
+    try { baseMdx = resolvePage(url, { root: base }).mdx; } catch {}
+  }
 
   const findings = [];
 
@@ -112,6 +124,13 @@ function lintOne(url) {
     for (const d of bare ? [] : statementsOutOfPageOrder(mdx, block, DOCS_REPO)) {
       findings.push({ kind: "out of page order", step: stepOf(block.index, d.step), detail: d.statement, fix: "keep the page's order, so a reader and the run see the same sequence" });
     }
+    // A step the drift check already reports is a rewrite, and that finding names what it became;
+    // this one is for a statement with no successor on the page.
+    const drifted = new Set(findings.filter((f) => f.kind === "statement drifted").map((f) => f.step));
+    for (const d of bare || baseMdx == null ? [] : statementsNoLongerOnPage(baseMdx, mdx, block)) {
+      if (drifted.has(stepOf(block.index, d.step))) continue;
+      findings.push({ kind: "statement no longer on page", step: stepOf(block.index, d.step), detail: d.statement, fix: "delete the step, or put the statement back on the page" });
+    }
   }
 
   // 4. Coverage, from the page's side: a documented procedure the plan neither drives nor declares
@@ -152,9 +171,18 @@ function lintOne(url) {
 }
 
 const args = process.argv.slice(2);
+const baseAt = args.indexOf("--base");
+const base = baseAt >= 0 ? args[baseAt + 1] : null;
+if (baseAt >= 0) {
+  if (!base || !existsSync(join(base, "src", "content", "docs"))) {
+    console.error(`--base needs a docs checkout; ${base ? `${base} has no src/content/docs` : "none given"}`);
+    process.exit(2);
+  }
+  args.splice(baseAt, 2);
+}
 const urls = args.includes("--all") ? allPlannedPages() : args;
 if (!urls.length) {
-  console.error("usage: node scripts/lint-plan.mjs <page-url>... | --all");
+  console.error("usage: node scripts/lint-plan.mjs [--base <docs checkout>] <page-url>... | --all");
   process.exit(2);
 }
 
@@ -162,7 +190,7 @@ let total = 0;
 for (const url of urls) {
   let r;
   try {
-    r = lintOne(url);
+    r = lintOne(url, base);
   } catch (e) {
     console.log(`\n${url}\n  ! could not read: ${(e.message || "").split("\n")[0]}`);
     total++;
