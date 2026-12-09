@@ -171,6 +171,7 @@ verdict (a timeout, an interrupt, a crash, a refusal), and 0 otherwise.
 ```bash
 node scripts/lint-plan.mjs "<page url>" [more page urls...]   # the plans on these pages, no browser or service
 node scripts/lint-plan.mjs --all                              # every page that has a plan
+node scripts/lint-plan.mjs --base <checkout> "<page url>"     # also what the page dropped since that checkout
 node scripts/plan-sql.mjs "<page url>" [--drop <regex>]       # the plan's SQL as a psql script
 ```
 
@@ -179,6 +180,11 @@ does not import the component, a control the page does not name, a statement dri
 a procedure or statement no step covers, steps out of page order, and a plan with no assertion. It
 exits 1 when it reported anything, 0 when clean, and 2 when given no page. A page-tagged product that
 no block targets is listed as advisory and does not change the exit code.
+
+One finding needs the page as it stood before a change: a statement the page no longer prints while
+its plan still runs it. Without that, it looks exactly like a fixture the plan invented, so
+`--base <checkout>` names a second checkout of the docs repo (in CI, the PR's base) and the lint
+reports it as "statement no longer on page". A page absent from the base is new and skips the check.
 
 `plan-sql` prints every `run SQL:` step and compiled assertion in plan order, wrapped in a
 transaction that rolls back, so the plan's SQL can be piped through `psql` before a walk. `--drop`
